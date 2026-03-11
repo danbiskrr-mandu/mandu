@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🥟 만두 런 게임</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Press Start 2P', monospace;
+    overflow: hidden;
+  }
+  h1 { color: #e8c97a; font-size: 18px; margin-bottom: 16px; text-shadow: 0 0 10px #e8c97a88; letter-spacing: 2px; }
+  #game-wrapper {
+    position: relative;
+    border: 3px solid #e8c97a;
+    box-shadow: 0 0 30px #e8c97a44, inset 0 0 30px #00000066;
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  canvas { display: block; background: #16213e; image-rendering: pixelated; }
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #16213ecc; backdrop-filter: blur(2px);
+  }
+  #overlay h2 { color: #e8c97a; font-size: 20px; margin-bottom: 20px; text-shadow: 0 0 8px #e8c97a; }
+  #overlay p { color: #aac4ff; font-size: 9px; margin-top: 8px; animation: blink 1s step-end infinite; }
+  #overlay .score-display { color: #ffffff; font-size: 11px; margin-bottom: 8px; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+  #hint { color: #aac4ff88; font-size: 7px; margin-top: 20px; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<h1>🥟 만두 런</h1>
+<div id="game-wrapper">
+  <canvas id="gameCanvas" width="800" height="250"></canvas>
+  <div id="overlay">
+    <h2>🥟 만두 런!</h2>
+    <div class="score-display" id="final-score" style="display:none"></div>
+    <p id="start-text">SPACE 키를 눌러 시작!</p>
+  </div>
+</div>
+<div id="hint">SPACE = 점프 &nbsp;|&nbsp; 🫙간장 &nbsp;🟡단무지 &nbsp;🌶️고추를 피해라!</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const overlayTitle = overlay.querySelector('h2');
+const finalScore = document.getElementById('final-score');
+const startText = document.getElementById('start-text');
+
+// ── Mandu pixel art (extracted from uploaded image) ──
+// 0=transparent, 1=dark cream (shadow), 2=bright cream (body)
+const MANDU_PIXELS = [
+  [0,0,0,0,0,0,2,0,0,2,2,0,0,2,0,0,0,0,0,0],
+  [0,0,0,0,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,0],
+  [0,0,0,0,2,2,2,0,2,0,2,2,0,2,2,2,0,0,0,0],
+  [0,0,0,2,2,2,0,2,2,0,2,2,2,0,2,2,2,0,0,0],
+  [0,0,2,2,2,2,2,2,2,0,2,2,2,2,2,2,2,2,0,0],
+  [0,0,2,2,2,2,2,2,2,0,2,2,2,2,2,2,2,2,0,0],
+  [0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0],
+  [0,2,2,2,2,2,0,0,2,2,2,0,0,2,2,2,2,2,2,0],
+  [2,2,2,0,0,0,2,2,2,2,2,2,2,0,0,0,2,2,2,2],
+  [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+  [2,2,2,2,2,2,2,0,2,2,2,0,2,2,2,2,2,2,2,2],
+  [0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0],
+  [0,2,2,2,2,2,2,2,2,2,2,0,0,2,2,2,2,2,2,0],
+  [0,0,2,2,2,2,2,0,0,0,0,2,2,2,2,2,2,2,0,0],
+  [0,0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0],
+  [0,0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0],
+  [0,0,0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0],
+  [0,0,0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0],
+];
+const PIXEL = 3;
+const MANDU_W = MANDU_PIXELS[0].length * PIXEL;
+const MANDU_H = MANDU_PIXELS.length * PIXEL;
+const GROUND_Y = canvas.height - 30;
+const MANDU_X = 80;
+
+let state = 'idle';
+let mandu, obstacles, score, frameCount, speed, spawnTimer, nextSpawn;
+let stars = [], groundOffset = 0;
+
+// ── Obstacle sprite drawers ──────────────
+
+// 간장 (Soy Sauce Bottle): pixel art bottle
+function drawSoy(x, y) {
+  const P = 3;
+  // red cap
+  [[0,0,1,1,1,1,1,0],
+   [0,1,1,1,1,1,1,1],
+   [0,1,1,1,1,1,1,1]].forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){ctx.fillStyle='#cc1111';ctx.fillRect(x+ci*P,y+ri*P,P,P);}
+  }));
+  // neck gray
+  [[0,0,1,1,1,0,0,0],
+   [0,0,1,1,1,0,0,0],
+   [0,0,1,1,1,0,0,0]].forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){ctx.fillStyle='#999';ctx.fillRect(x+ci*P,y+(3+ri)*P,P,P);}
+  }));
+  // brown body - trapezoid
+  const body=[
+    [0,1,1,1,1,1,1,0],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1],
+    [0,1,1,1,1,1,1,0],
+    [0,0,1,1,1,1,0,0],
+    [0,0,0,1,1,0,0,0],
+  ];
+  const bcolors=['#a0522d','#8B4513','#8B4513','#7a3c10','#7a3c10','#6B3410','#6B3410','#6B3410','#5a2d0c','#5a2d0c','#5a2d0c'];
+  body.forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){ctx.fillStyle=bcolors[ri];ctx.fillRect(x+ci*P,y+(6+ri)*P,P,P);}
+  }));
+  // highlight
+  ctx.fillStyle='#cc7744';
+  ctx.fillRect(x+2*P,y+7*P,P,4*P);
+}
+
+// 단무지 (Pickled Radish): yellow semicircles on dark plate
+function drawTanmuji(x, y) {
+  const P = 3;
+  // dark plate
+  const plate=[
+    [0,1,1,1,1,1,1,1,1,1,1,0],
+    [1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1],
+    [0,1,1,1,1,1,1,1,1,1,1,0],
+    [0,0,1,1,1,1,1,1,1,1,0,0],
+  ];
+  plate.forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){ctx.fillStyle='#222';ctx.fillRect(x+ci*P,y+(14+ri)*P,P,P);}
+  }));
+  // 3 mandu pieces (yellow half-circles)
+  const pieces=[
+    {ox:0, oy:7, rows:[
+      [0,0,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+    ]},
+    {ox:1, oy:4, rows:[
+      [0,0,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+    ]},
+    {ox:2, oy:1, rows:[
+      [0,0,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1],
+    ]},
+  ];
+  pieces.forEach(({ox,oy,rows})=>{
+    rows.forEach((row,ri)=>row.forEach((c,ci)=>{
+      if(c){
+        ctx.fillStyle=ri<2?'#f0c830':'#d4a820';
+        ctx.fillRect(x+(ox+ci)*P,y+(oy+ri)*P,P,P);
+      }
+    }));
+  });
+}
+
+// 고추 (Chili Pepper): diagonal red pepper
+function drawChili(x, y) {
+  const P = 3;
+  // green stem
+  [[0,1,1,0],[1,1,0,0],[1,0,0,0]].forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){ctx.fillStyle='#1a6b0a';ctx.fillRect(x+(2+ci)*P,y+ri*P,P,P);}
+  }));
+  // red body diagonal
+  const body=[
+    [0,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0],
+    [0,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0],
+    [1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0],
+    [0,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0],
+    [0,0,1,1,1,1,1,1,1,0,0,0,0,0,0,0],
+    [0,0,0,1,1,1,1,1,1,1,0,0,0,0,0,0],
+    [0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0],
+    [0,0,0,0,0,1,1,1,1,1,1,1,0,0,0,0],
+    [0,0,0,0,0,0,1,1,1,1,1,1,1,0,0,0],
+    [0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,0],
+    [0,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,1,1,1,0,0,0,0],
+    [0,0,0,0,0,0,0,0,1,1,1,0,0,0,0,0],
+    [0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0],
+    [0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,0],
+  ];
+  body.forEach((row,ri)=>row.forEach((c,ci)=>{
+    if(c){
+      const light=ci%3===0;
+      ctx.fillStyle=ri>12?'#cc1100':light?'#ff5533':'#dd2211';
+      ctx.fillRect(x+ci*P,y+(3+ri)*P,P,P);
+    }
+  }));
+  // shine
+  ctx.fillStyle='#ff9977';
+  for(let i=0;i<5;i++) ctx.fillRect(x+(2+i)*P,y+(4+i)*P,P,P);
+}
+
+const OBSTACLE_TYPES = [
+  { id:'soy',   w:24, h:52, draw:drawSoy,      label:'간장'   },
+  { id:'tan',   w:36, h:62, draw:drawTanmuji,  label:'단무지' },
+  { id:'chili', w:30, h:40, draw:drawChili,    label:'고추'   },
+];
+
+function initStars() {
+  stars=[];
+  for(let i=0;i<50;i++) stars.push({x:Math.random()*canvas.width,y:Math.random()*(GROUND_Y-40),r:Math.random()<0.3?2:1,twinkle:Math.random()*Math.PI*2});
+}
+
+function resetGame() {
+  mandu={x:MANDU_X,y:GROUND_Y-MANDU_H,vy:0,onGround:true,jumpCount:0};
+  obstacles=[]; score=0; frameCount=0; speed=4; spawnTimer=0; nextSpawn=randomSpawn(); groundOffset=0;
+}
+function randomSpawn(){return 90+Math.floor(Math.random()*130);}
+
+function drawMandu(x,y,bo=0){
+  const COLOR = { 2: '#f5f0d8', 1: '#c8b87a' }; // bright cream / shadow cream
+  MANDU_PIXELS.forEach((row,ri)=>row.forEach((cell,ci)=>{
+    if(cell){
+      ctx.fillStyle = COLOR[cell] || '#f5f0d8';
+      ctx.fillRect(Math.round(x+ci*PIXEL), Math.round(y+ri*PIXEL+bo), PIXEL, PIXEL);
+    }
+  }));
+}
+
+function drawGround(){
+  ctx.strokeStyle='#e8c97a44';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(0,GROUND_Y);ctx.lineTo(canvas.width,GROUND_Y);ctx.stroke();
+  ctx.strokeStyle='#ffffff18';ctx.lineWidth=1;ctx.setLineDash([12,20]);ctx.lineDashOffset=-groundOffset;
+  ctx.beginPath();ctx.moveTo(0,GROUND_Y+6);ctx.lineTo(canvas.width,GROUND_Y+6);ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawStars(){
+  stars.forEach(s=>{
+    const a=0.4+0.3*Math.sin(s.twinkle+frameCount*0.03);
+    ctx.fillStyle=`rgba(170,196,255,${a})`;ctx.fillRect(s.x,s.y,s.r,s.r);
+  });
+}
+
+function drawScore(){
+  ctx.fillStyle='#e8c97a';ctx.font='10px "Press Start 2P"';ctx.textAlign='right';
+  ctx.fillText('SCORE: '+String(score).padStart(5,'0'),canvas.width-16,24);
+  ctx.textAlign='left';ctx.fillStyle='#aac4ff88';ctx.font='7px "Press Start 2P"';
+  ctx.fillText('SPD '+Math.min(10,Math.floor((speed-4)/0.5)+1),16,24);
+}
+
+function checkCollision(obs){
+  const mx=mandu.x+4,my=mandu.y+2,mw=MANDU_W-8,mh=MANDU_H-4;
+  const ox=obs.x+2,ow=obs.type.w-4,oh=obs.type.h;
+  const oy=GROUND_Y-oh-(obs.yOff||0);
+  return mx<ox+ow&&mx+mw>ox&&my<oy+oh&&my+mh>oy;
+}
+
+let lastTime=0;
+function update(ts){
+  const dt=Math.min(ts-lastTime,50);lastTime=ts;
+  if(state!=='running'){requestAnimationFrame(update);return;}
+
+  frameCount++;
+  score=Math.floor(frameCount/6);
+  speed=4+Math.min(8,score*0.005);
+  groundOffset=(groundOffset+speed)%32;
+
+  if(!mandu.onGround){
+    mandu.vy+=0.6;mandu.y+=mandu.vy;
+    if(mandu.y>=GROUND_Y-MANDU_H){mandu.y=GROUND_Y-MANDU_H;mandu.vy=0;mandu.onGround=true;mandu.jumpCount=0;}
+  }
+
+  spawnTimer++;
+  if(spawnTimer>=nextSpawn){
+    spawnTimer=0;nextSpawn=randomSpawn();
+    const type=OBSTACLE_TYPES[Math.floor(Math.random()*OBSTACLE_TYPES.length)];
+    // 높이 랜덤: 바닥(0) ~ 점프 가능한 최대 높이 사이에서 연속 랜덤
+    // 단, 바닥에 붙은 것도 자주 나오게 가중치 부여
+    const r = Math.random();
+    const yOff = r < 0.35 ? 0                                      // 35% 바닥
+               : r < 0.55 ? Math.floor(Math.random() * 30) + 10    // 20% 낮은 높이
+               : r < 0.75 ? Math.floor(Math.random() * 30) + 45    // 20% 중간 높이
+               :             Math.floor(Math.random() * 25) + 80;   // 25% 높은 높이
+    obstacles.push({x:canvas.width+10, type, yOff});
+  }
+
+  for(let i=obstacles.length-1;i>=0;i--){
+    obstacles[i].x-=speed;
+    if(obstacles[i].x+obstacles[i].type.w<0){obstacles.splice(i,1);continue;}
+    if(checkCollision(obstacles[i])){
+      state='dead';
+      overlayTitle.textContent='💥 게임 오버!';
+      finalScore.textContent='SCORE: '+String(score).padStart(5,'0');
+      finalScore.style.display='block';
+      startText.textContent='SPACE 키로 다시 시작!';
+      overlay.style.display='flex';
+      return;
+    }
+  }
+
+  draw();
+  requestAnimationFrame(update);
+}
+
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const grad=ctx.createLinearGradient(0,0,0,canvas.height);
+  grad.addColorStop(0,'#0f0f23');grad.addColorStop(1,'#16213e');
+  ctx.fillStyle=grad;ctx.fillRect(0,0,canvas.width,canvas.height);
+  drawStars();drawGround();
+  ctx.fillStyle='#0d1b2a';ctx.fillRect(0,GROUND_Y,canvas.width,canvas.height-GROUND_Y);
+  const bounce=mandu.onGround?Math.sin(frameCount*0.4)*1.5:0;
+  drawMandu(mandu.x,mandu.y,bounce);
+  obstacles.forEach(obs=>obs.type.draw(Math.round(obs.x), GROUND_Y - obs.type.h - (obs.yOff||0)));
+  drawScore();
+}
+
+function jump(){
+  if(state==='idle'||state==='dead'){
+    resetGame();state='running';overlay.style.display='none';
+    overlayTitle.textContent='🥟 만두 런!';finalScore.style.display='none';
+    lastTime=performance.now();requestAnimationFrame(update);return;
+  }
+  if(state==='running'&&(mandu.onGround||mandu.jumpCount<2)){
+    mandu.vy=-12;mandu.onGround=false;mandu.jumpCount++;
+  }
+}
+
+document.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();jump();}});
+canvas.addEventListener('click',jump);
+canvas.addEventListener('touchstart',e=>{e.preventDefault();jump();});
+
+initStars();resetGame();
+(function idleDraw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const grad=ctx.createLinearGradient(0,0,0,canvas.height);
+  grad.addColorStop(0,'#0f0f23');grad.addColorStop(1,'#16213e');
+  ctx.fillStyle=grad;ctx.fillRect(0,0,canvas.width,canvas.height);
+  drawStars();drawGround();
+  ctx.fillStyle='#0d1b2a';ctx.fillRect(0,GROUND_Y,canvas.width,canvas.height-GROUND_Y);
+  drawMandu(MANDU_X,GROUND_Y-MANDU_H,0);
+})();
+requestAnimationFrame(update);
+</script>
+</body>
+</html>
